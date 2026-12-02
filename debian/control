@@ -14,8 +14,11 @@ Architecture: darwin-arm64
 Essential: yes
 Priority: required
 Depends: libbsm, libsystem
-Description: the init process (/sbin/launchd)
+Description: the init process (/sbin/launchd) and launchctl
  init.c, a small init that is also the bootstrap server, installed as
  /sbin/launchd. It runs /etc/rc, then keeps getty on the console.
  It runs /etc/rc.shutdown before a reboot or halt.
  It falls back to a root shell if getty or login is unavailable.
+ It runs launchd jobs: daemons from boot, and each user's agents while
+ the user is logged in. launchctl lists, loads, unloads, starts and stops
+ them.

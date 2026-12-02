@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//PIE//DTD PLIST 1.0//EN" "file:///System/Library/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>org.example.webd</string>
+	<key>Program</key>
+	<string>/usr/local/sbin/webd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>webd</string>
+		<string>--config=/usr/local/etc/webd.conf</string>
+		<string>--banner=Tom &amp; Jerry&#x27;s &lt;site&gt;</string>
+	</array>
+	<key>UserName</key>
+	<string>_www</string>
+	<key>GroupName</key>
+	<string>_www</string>
+	<key>WorkingDirectory</key>
+	<string>/var/empty</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>LANG</key>
+		<string>C.UTF-8</string>
+		<key>WEBD_GREETING</key>
+		<string><![CDATA[<b>hello</b>]]></string>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>/var/log/webd.log</string>
+	<key>StandardErrorPath</key>
+	<string>/var/log/webd.log</string>
+	<key>KeepAlive</key>
+	<dict>
+		<!-- restart it when it fails, not when it is asked to quit -->
+		<key>SuccessfulExit</key>
+		<false/>
+		<key>NetworkState</key>
+		<true/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>LowPriorityIO</key>
+	<true/>
+</dict>
+</plist>

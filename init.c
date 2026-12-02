@@ -34,6 +34,13 @@
  *     dataset named in SOFTREBOOT_TARGET, if any, with pivot_root(2), and
  *     runs itself again as /sbin/launchd -softboot; if that fails, it
  *     reboots;
+ *   - runs launchd jobs (jobs.c): daemons from /System/Library/LaunchDaemons
+ *     and /Library/LaunchDaemons, started once /etc/rc exits, and each
+ *     user's agents from /Library/LaunchAgents and ~/Library/LaunchAgents
+ *     while they are logged in; a job's MachServices names are in the
+ *     bootstrap table from boot, and launchctl talks to init over
+ *     com.blueberrypieos.launchd.control; on a reboot or halt, the jobs get
+ *     SIGTERM and up to 5 seconds before /etc/rc.shutdown;
  *   - reaps every orphaned process.
  *
  * xnu lets no process signal init, so reboot(8) and shutdown(8) ask it
@@ -69,6 +76,9 @@
 #include <unistd.h>
 #include <pie/bootstrap.h>
 
+#include "init.h"
+#include "jobs.h"
+
 #define SHELL            "/bin/sh"
 #define RC               "/etc/rc"
 #define RC_SHUTDOWN      "/etc/rc.shutdown"
@@ -84,6 +94,7 @@
 #define PREVIOUS_ROOT    "System/Volumes/Previous"
 #define SELF             "/sbin/launchd"
 #define RB2_USERREBOOT   0x2000000000000000ULL
+#define BS_DRAIN_MAX     32
 
 struct zfs_mount_args {
 	const char *fspec;
@@ -95,18 +106,18 @@ struct zfs_mount_args {
 
 int pivot_root(const char *new_rootfs_path_before, const char *old_rootfs_path_after);
 
-static int shutdown_how = -1;         /* RB_* once a reboot or halt is asked for */
+int shutdown_how = -1;                /* RB_* once a reboot or halt is asked for */
 static bool soft_reboot;                /* the reboot asked for restarts user space only */
 static bool softboot;                   /* started by a soft reboot */
 static bool setup_failed;               /* ROOT_SETUP exited nonzero */
 static pid_t setup_pid, rc_pid, console_pid, rc_shutdown_pid;
 static mach_port_t bs_port;
 static mach_port_t bs_notify;           /* dead-name notifications; no one else can send here */
-static int kq;
+int kq;
 
 enum { TIMER_CONSOLE = 1, TIMER_RC_SHUTDOWN };
 
-static void
+void
 say(const char *fmt, ...)
 {
 	va_list ap;
@@ -252,6 +263,7 @@ start_rc(void)
 	if (rc_pid <= 0) {
 		rc_pid = 0;
 		start_console();
+		jobs_rc_done();
 	}
 }
 
@@ -341,6 +353,7 @@ reap(void)
 			if (shutdown_how < 0) {
 				start_console();
 				rc_done(status);
+				jobs_rc_done();
 			}
 		} else if (pid == rc_shutdown_pid) {
 			rc_shutdown_pid = 0;
@@ -353,7 +366,10 @@ reap(void)
 			if (shutdown_how < 0) {
 				say("console process exited; starting a new one");
 				restart_console_later();
+				jobs_logins_changed();
 			}
+		} else {
+			jobs_reaped(pid, status);
 		}
 	}
 }
@@ -392,15 +408,9 @@ static const struct {
 	{ "com.blueberrypieos.kextd", HOST_KEXTD_PORT },
 };
 
-struct service {
-	struct service *next;
-	name_t name;
-	mach_port_t send;       /* our send right to the service */
-	mach_port_t recv;       /* its receive right, until the service checks in */
-};
 static struct service *services;
 
-static int
+int
 host_port_id(const char *name)
 {
 	for (size_t i = 0; i < sizeof(host_ports) / sizeof(host_ports[0]); i++) {
@@ -411,14 +421,14 @@ host_port_id(const char *name)
 	return 0;
 }
 
-static bool
+bool
 privileged_name(const char *name)
 {
 	return strncmp(name, SYSTEM_PREFIX, sizeof(SYSTEM_PREFIX) - 1) == 0 ||
 	       strncmp(name, PIE_SYSTEM_PREFIX, sizeof(PIE_SYSTEM_PREFIX) - 1) == 0 || host_port_id(name) != 0;
 }
 
-static struct service *
+struct service *
 find_service(const char *name)
 {
 	for (struct service *s = services; s != NULL; s = s->next) {
@@ -429,7 +439,18 @@ find_service(const char *name)
 	return NULL;
 }
 
-static struct service *
+struct service *
+find_service_port(mach_port_t send)
+{
+	for (struct service *s = services; s != NULL; s = s->next) {
+		if (s->send == send) {
+			return s;
+		}
+	}
+	return NULL;
+}
+
+struct service *
 new_service(const char *name)
 {
 	struct service *s = calloc(1, sizeof(*s));
@@ -469,7 +490,7 @@ new_port(struct service *s)
 }
 
 /* Forget a service: unlink it and drop our right to its port. */
-static void
+void
 remove_service(struct service *s)
 {
 	mach_port_t self = mach_task_self();
@@ -637,7 +658,8 @@ bs_handle(pie_bs_request_buffer_t *in)
 	mach_msg_audit_trailer_t *trailer =
 	    (mach_msg_audit_trailer_t *)((uint8_t *)req + round_msg(req->head.msgh_size));
 	uid_t euid;
-	audit_token_to_au32(trailer->msgh_audit, NULL, &euid, NULL, NULL, NULL, NULL, NULL, NULL);
+	pid_t pid;
+	audit_token_to_au32(trailer->msgh_audit, NULL, &euid, NULL, NULL, NULL, &pid, NULL, NULL);
 
 	memset(&rep, 0, sizeof(rep));
 	rep.head.msgh_bits = MACH_MSGH_BITS_SET(MACH_MSGH_BITS_REMOTE(req->head.msgh_bits), 0, 0,
@@ -652,7 +674,7 @@ bs_handle(pie_bs_request_buffer_t *in)
 	rep.ret = KERN_SUCCESS;
 
 	struct service *s = find_service(req->name);
-	if (s != NULL && service_dead(s)) {
+	if (s != NULL && s->job == NULL && !s->fixed && service_dead(s)) {
 		/* Its notification is on its way; forget it now. */
 		remove_service(s);
 		s = NULL;
@@ -670,11 +692,13 @@ bs_handle(pie_bs_request_buffer_t *in)
 		}
 		if (s->recv == MACH_PORT_NULL) {
 			rep.ret = BOOTSTRAP_SERVICE_ACTIVE;
+		} else if (s->job != NULL && (rep.ret = jobs_check_in(s, pid)) != KERN_SUCCESS) {
+			break;
 		} else {
 			rep.port.name = s->recv;
 			rep.port.disposition = MACH_MSG_TYPE_MOVE_RECEIVE;
 			s->recv = MACH_PORT_NULL;
-			watch = s;
+			watch = s->job == NULL ? s : NULL;
 		}
 		break;
 	case PIE_BS_LOOK_UP:
@@ -690,6 +714,8 @@ bs_handle(pie_bs_request_buffer_t *in)
 		if (!MACH_PORT_VALID(passed) || (euid != 0 && privileged_name(req->name)) ||
 		    host_port_id(req->name) != 0) {
 			rep.ret = BOOTSTRAP_NOT_PRIVILEGED;
+		} else if (s != NULL && (s->job != NULL || s->fixed)) {
+			rep.ret = BOOTSTRAP_NAME_IN_USE;
 		} else if (s != NULL && s->recv == MACH_PORT_NULL && euid != 0) {
 			/* Only root replaces a service that has checked in. */
 			rep.ret = BOOTSTRAP_NAME_IN_USE;
@@ -735,11 +761,11 @@ bs_handle(pie_bs_request_buffer_t *in)
 	}
 }
 
-/* Serve every request that is waiting. */
+/* Serve the requests that are waiting, BS_DRAIN_MAX at a time. */
 static void
 bs_drain(void)
 {
-	for (;;) {
+	for (int i = 0; i < BS_DRAIN_MAX; i++) {
 		pie_bs_request_buffer_t in;
 		kern_return_t kr = mach_msg(&in.req.head,
 		    MACH_RCV_MSG | MACH_RCV_TIMEOUT | MACH_RCV_LARGE |
@@ -939,6 +965,11 @@ main(int argc, char *argv[])
 	}
 	softboot = argc > 1 && strcmp(argv[1], "-softboot") == 0;
 	open_console();
+	for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; fd++) {
+		if (fcntl(fd, F_GETFD) < 0) {
+			open("/dev/null", O_RDWR);
+		}
+	}
 	setsid();
 
 	/*
@@ -966,23 +997,38 @@ main(int argc, char *argv[])
 	chdir("/");
 	umask(022);
 	bs_setup();
+	jobs_init();
 
 	/* The root setup, then /etc/rc, run while init serves the bootstrap port; then the console login. */
 	start_setup();
 
-	/* Once a reboot or halt is asked for, serve on until /etc/rc.shutdown is done. */
-	bool stopping = false;
+	/*
+	 * Once a reboot or halt is asked for, stop the jobs, then serve on until
+	 * /etc/rc.shutdown is done.
+	 */
+	bool stopping = false, jobs_wait = false;
 	for (;;) {
 		if (shutdown_how >= 0 && !stopping) {
 			stopping = true;
+			jobs_wait = jobs_stop_all() > 0;
+			if (!jobs_wait) {
+				start_rc_shutdown();
+			}
+		}
+		if (jobs_wait && !jobs_stopping()) {
+			jobs_wait = false;
 			start_rc_shutdown();
 		}
-		if (stopping && rc_shutdown_pid == 0) {
+		if (stopping && !jobs_wait && rc_shutdown_pid == 0) {
 			break;
 		}
 		struct kevent out[8];
 		int n = kevent(kq, NULL, 0, out, 8, NULL);
 		for (int i = 0; i < n; i++) {
+			if (out[i].udata != NULL) {
+				jobs_event(&out[i]);
+				continue;
+			}
 			switch (out[i].filter) {
 			case EVFILT_MACHPORT:
 				if (out[i].ident == bs_notify) {
@@ -1010,6 +1056,7 @@ main(int argc, char *argv[])
 		}
 		/* A child may have exited before its SIGCHLD could be recorded. */
 		reap();
+		jobs_poll();
 	}
 	shutdown_system();
 	return 0;

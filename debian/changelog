@@ -1,3 +1,32 @@
+init (8) blueberry-pie-os; urgency=medium
+
+  * init runs launchd jobs. Daemons in /System/Library/LaunchDaemons and
+    /Library/LaunchDaemons start once /etc/rc exits, or on the first
+    message to one of their MachServices. A user's agents in
+    /Library/LaunchAgents and ~/Library/LaunchAgents start at the user's
+    first login and stop at the last logout.
+  * Jobs take Label, Program, ProgramArguments, Disabled, RunAtLoad,
+    KeepAlive, UserName, GroupName, WorkingDirectory, EnvironmentVariables,
+    StandardOutPath, StandardErrorPath, ThrottleInterval and MachServices.
+    Other keys are ignored.
+  * A job's MachServices names can be looked up from boot. The first
+    message starts the job. Its ports come back to init when it exits.
+  * New launchctl, with list, load, unload, start and stop. Root manages
+    daemons, and a user manages their own agents. unload answers once the
+    job's processes are gone. Both load and unload are refused during
+    shutdown.
+  * init looks up no users or groups. A job's child looks up its user
+    before it runs the program. A daemon without UserName or GroupName, and
+    root's agents, keep init's credentials.
+  * A user's job files are read, and rewritten for -w, by a short-lived
+    child of init with the user's credentials.
+  * Stopping a job ends its whole process group, with SIGTERM and then
+    SIGKILL after 20 seconds.
+  * Before /etc/rc.shutdown, every job gets SIGTERM and up to 5 seconds to
+    exit.
+
+ -- Maxwell <maxwell@blueberrypieos.com>  Wed, 02 Dec 2026 04:10:00 +0000
+
 init (7) blueberry-pie-os; urgency=medium
 
   * Only root may serve a name that starts with com.blueberrypieos.system.,

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: BSD-2-Clause -->
+<!-- Copyright (c) 2026 The Blueberry Pie OS Authors -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.blueberrypieos.pieinput.joycal</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/bin/joycal</string>
+		<string>-a</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+</dict>
+</plist>

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<!-- a user agent: rsync the notes folder at login, keep it running -->
+<dict>
+	<key>Label</key>
+	<string>local.user.sync</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/syncd</string>
+		<string>-v</string>
+		<string>caf&#233; &#x1F370;</string>
+	</array>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>0</integer>
+	<key>StartInterval</key>
+	<integer>3600</integer>
+	<key>LastRun</key>
+	<date>2026-11-30T12:00:00Z</date>
+	<key>Weight</key>
+	<real>0.5</real>
+	<key>Blob</key>
+	<data>
+	AAECAwQF
+	</data>
+	<key>Disabled</key>
+	<false/>
+</dict>
+</plist>

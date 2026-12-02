@@ -4,15 +4,24 @@
 
 include /usr/share/pietoolchain/rules.mk
 
-$(OBJ)/init.o: $(SRCROOT)/init.c
+WARN := -Wall -Wextra -Werror
+HEADERS := $(wildcard $(SRCROOT)/*.h)
+INIT_OBJS := $(OBJ)/init.o $(OBJ)/jobs.o $(OBJ)/jobspec.o $(OBJ)/plist.o $(OBJ)/fetch.o $(OBJ)/relay.o \
+	$(OBJ)/logins.o
+
+$(OBJ)/%.o: $(SRCROOT)/%.c $(HEADERS)
 	@mkdir -p $(OBJ)
-	$(CC) $(BASE_CFLAGS) -c $< -o $@
+	$(CC) $(BASE_CFLAGS) $(WARN) -c $< -o $@
 
-$(OBJ)/init: $(OBJ)/init.o
-	$(CC) $(BASE_LDFLAGS) $< -lbsm -o $@
+$(OBJ)/init: $(INIT_OBJS)
+	$(CC) $(BASE_LDFLAGS) $(INIT_OBJS) -lbsm -o $@
 
-install: $(OBJ)/init
-	install -d $(ROOT)/sbin
+$(OBJ)/launchctl: $(OBJ)/launchctl.o
+	$(CC) $(BASE_LDFLAGS) $< -o $@
+
+install: $(OBJ)/init $(OBJ)/launchctl
+	install -d $(ROOT)/sbin $(ROOT)/bin
 	install -m 755 $(OBJ)/init $(ROOT)/sbin/launchd
+	install -m 755 $(OBJ)/launchctl $(ROOT)/bin/launchctl
 
 .PHONY: install

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.blueberrypieos.example.echod</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/echod</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.blueberrypieos.example.echo</key>
+		<true/>
+		<key>com.blueberrypieos.system.echo</key>
+		<dict>
+			<key>ResetAtClose</key>
+			<true/>
+		</dict>
+		<key>com.blueberrypieos.example.unused</key>
+		<false/>
+	</dict>
+	<key>KeepAlive</key>
+	<false/>
+</dict>
+</plist>
