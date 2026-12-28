@@ -1,0 +1,225 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\" Copyright (c) 2026 The Blueberry Pie OS Authors
+.Dd December 26, 2026
+.Dt PIE-MEMGUARD 8
+.Os
+.Sh NAME
+.Nm pie-memguard
+.Nd end the largest program before memory runs out
+.Sh SYNOPSIS
+.Nm /usr/libexec/pie-memguard
+.Op Fl n
+.Sh DESCRIPTION
+.Nm
+keeps the system usable when programs take more memory than there is.
+.Xr launchd 8
+runs it as the job
+.Li com.blueberrypieos.system.memguard .
+.Pp
+It looks at the memory that is neither wired nor held by the memory
+compressor.
+Cached files count as free.
+The limit is 12 percent of the memory, 1 GB at most.
+.Nm
+acts below half of the limit, and below the limit when the memory falls so
+fast that it would be gone within a second.
+.Pp
+It also acts when programs have waited for memory without a break for two
+seconds, and compressing did not help: what was compressed in that time shrank
+by a quarter or less.
+Programs wait when the free memory is down to what the kernel keeps for itself,
+.Li kern.vm_page_free_reserved .
+At least 16 MB must have been compressed; with less, what was found before
+stays.
+The log then names the free memory only, as the rest cannot be had.
+This comes long before the limit on machines with much memory or slow
+processors.
+.Pp
+It then ends the largest program with
+.Dv SIGKILL ,
+or as many of the largest as are needed to get back to the limit, and at least
+half of the limit.
+The memory of an ended program counts as coming back for three seconds at
+most while the program is still there.
+Once it is gone, its memory counts for another second for each GB, again three
+seconds at most.
+A program that is still there after that is not tried again for 30 seconds.
+Before each program
+.Nm
+reads the memory again, and stops when there is enough.
+Each ended program is named in the system log and on the console, with its
+process number, user and size, and the memory that was left.
+When more than 256 wait to be written, the log only says how many there were.
+.Pp
+On machines with 3 GB of memory or less it also sets the four thresholds
+.Li vm.compressor_*_threshold_divisor
+at its start, so that the memory pressure level returns to normal.
+.Pp
+The option
+.Fl n
+prints the processes of 4 MB or more, how
+.Nm
+treats each of them and which it would end if memory were short now, and
+changes nothing.
+.Ss Which programs are taken
+The programs of a group are only taken when those of the groups before it do
+not hold enough memory together.
+From the groups that are needed, the largest program goes first.
+.Bl -enum
+.It
+Programs of users, and programs that root started from other folders than
+those of the system's services.
+.It
+Services: programs of system accounts, and the marked ones.
+.It
+The main process of a service that has processes of the same program below
+it.
+.It
+Processes that hold a login over
+.Xr ssh 1
+or on the console, and those without a path that may belong to the system or
+the desktop, see below.
+.El
+.Pp
+Never taken are
+.Xr launchd 8 ,
+.Nm
+itself, root's programs in
+.Pa /sbin ,
+.Pa /usr/sbin
+and
+.Pa /usr/libexec ,
+the name service, the TPM service, the login screen, and the
+.Nm weston
+that
+.Nm pie-login
+started, with its helpers.
+A program that a user started does not count as one of them, whatever its
+name is.
+A program whose file was replaced or removed has no path any more.
+Root's are left alone, and so is the
+.Nm weston
+of
+.Nm pie-login .
+Those of system accounts and those that
+.Nm weston
+started are taken last, until their next start.
+All others are ordinary programs.
+.Pp
+Programs below 4 MB are not taken one by one.
+Those of the first group are added up for each user who started them, without
+root and the system accounts.
+When the small programs of one user hold more memory than all programs of the
+groups that would be taken, they are ended instead, the user with the most
+memory first.
+.Pp
+If all programs together do not hold enough, only the largest is ended, logins
+excepted, and only if it holds a quarter of what is needed.
+Then
+.Nm
+waits five seconds before it ends the next.
+.Pp
+When the memory is held by the kernel, ending programs does not help.
+After five times without effect, when the programs that are left to take hold
+less than three times what is needed,
+.Nm
+says so once and ends nothing more until the memory is back above the limit.
+It tries once again every ten minutes.
+.Ss Marked services
+A file in
+.Pa /etc/pie/memguard.d ,
+or for packages in
+.Pa /usr/share/pie/memguard.d ,
+marks services.
+Each line is the absolute path of a program.
+Other lines are ignored.
+A mark of a package only counts for processes of root and of system accounts.
+A mark in
+.Pa /etc/pie
+counts for all users.
+Do not mark a shell or an interpreter there.
+.Pp
+The files, the marked programs, and all folders above them must belong to
+root and be writable by root only, and the files must not be symbolic links.
+Everything else is left out with a line in the system log.
+.Nm
+reads the files again every minute, and keeps the marks it has when that
+fails.
+128 marks are used, those in
+.Pa /etc/pie
+first.
+.Ss Restart of a server
+On Amazon EC2 and in QEMU virtual machines,
+.Nm
+restarts the system when memory stays gone.
+That is when less than half of the limit was left at every look for five
+minutes, so less than 6 percent of the memory and less than 512 MB, although
+.Nm
+ended what it may end.
+A single look that finds more starts the five minutes again.
+Between two looks, 15 seconds count at most, so that a machine that stood still
+gets its time.
+.Pp
+The system must have been up for an hour.
+Until then a line in the system log says that there is no restart.
+So there is one such restart in an hour at most.
+.Pp
+.Nm
+names the memory that is wired, in the compressor and in the ZFS cache, and
+the three largest programs, in the system log, on the console and in
+.Pa /var/db/pie-memguard.last .
+It waits two seconds at most for that, and looks at the memory once more.
+Then it asks
+.Xr launchd 8
+for a restart, which stops the services first.
+From then on it ends no more programs.
+If the system still runs after two minutes, it writes the file systems out for
+20 seconds at most and restarts at once.
+At the next start it writes the reason to the system log, if it could be kept.
+.Pp
+The word
+.Li off
+in
+.Pa /etc/pie/memguard.restart
+prevents such restarts.
+It is read when
+.Nm
+starts.
+All other machines are never restarted.
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /etc/pie/memguard.off
+If this file exists,
+.Nm
+exits at its start and sets nothing.
+Thresholds that are set already stay until the next restart.
+.It Pa /etc/pie/memguard.d
+marks of the administrator
+.It Pa /etc/pie/memguard.restart
+.Li off :
+no restart when memory stays gone
+.It Pa /usr/share/pie/memguard.d
+marks of packages
+.It Pa /var/db/pie-memguard.last
+reason of a restart by
+.Nm ,
+until the next start
+.El
+.Sh EXAMPLES
+Switch it off, and on again:
+.Bd -literal -offset indent
+touch /etc/pie/memguard.off
+launchctl stop com.blueberrypieos.system.memguard
+
+rm /etc/pie/memguard.off
+launchctl start com.blueberrypieos.system.memguard
+.Ed
+.Pp
+Take a web server last:
+.Bd -literal -offset indent
+mkdir -p /etc/pie/memguard.d
+echo /usr/local/bin/httpd > /etc/pie/memguard.d/httpd
+.Ed
+.Sh SEE ALSO
+.Xr launchctl 1 ,
+.Xr syslogd 8

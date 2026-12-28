@@ -19,9 +19,19 @@ $(OBJ)/init: $(INIT_OBJS)
 $(OBJ)/launchctl: $(OBJ)/launchctl.o
 	$(CC) $(BASE_LDFLAGS) $< -o $@
 
-install: $(OBJ)/init $(OBJ)/launchctl
-	install -d $(ROOT)/sbin $(ROOT)/bin
+$(OBJ)/pie-memguard: $(OBJ)/memguard.o $(OBJ)/guard.o
+	$(CC) $(BASE_LDFLAGS) $^ -o $@
+
+install: $(OBJ)/init $(OBJ)/launchctl $(OBJ)/pie-memguard
+	install -d $(ROOT)/sbin $(ROOT)/bin $(ROOT)/usr/libexec $(ROOT)/usr/share/man/man8 \
+		$(ROOT)/System/Library/LaunchDaemons
+	install -d $(ROOT)/DEBIAN
+	install -m 755 debian/postinst debian/prerm $(ROOT)/DEBIAN/
 	install -m 755 $(OBJ)/init $(ROOT)/sbin/launchd
 	install -m 755 $(OBJ)/launchctl $(ROOT)/bin/launchctl
+	install -m 755 $(OBJ)/pie-memguard $(ROOT)/usr/libexec/pie-memguard
+	install -m 644 $(SRCROOT)/launchd/com.blueberrypieos.system.memguard.plist \
+		$(ROOT)/System/Library/LaunchDaemons/
+	install -m 644 $(SRCROOT)/pie-memguard.8 $(ROOT)/usr/share/man/man8/
 
 .PHONY: install

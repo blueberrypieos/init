@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (c) 2026 The Blueberry Pie OS Authors
+# Usage: postinst configure|abort-remove|abort-deconfigure|abort-upgrade [version]
+set -eu
+job=/System/Library/LaunchDaemons/com.blueberrypieos.system.memguard.plist
+case "${1:-}" in
+	configure|abort-remove|abort-deconfigure|abort-upgrade) ;;
+	*) exit 0 ;;
+esac
+[ -z "${DPKG_ROOT:-}" ] || exit 0
+ctl=$(command -v launchctl || true)
+[ -n "$ctl" ] || exit 0
+"$ctl" unload "$job" 2>/dev/null || true
+"$ctl" load "$job" ||
+	echo "pie-memguard is not running: its job could not be loaded. It starts with the next restart." >&2
+exit 0

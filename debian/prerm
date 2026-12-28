@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (c) 2026 The Blueberry Pie OS Authors
+# Usage: prerm remove|upgrade|deconfigure|failed-upgrade [version]
+set -eu
+job=/System/Library/LaunchDaemons/com.blueberrypieos.system.memguard.plist
+[ "${1:-}" = remove ] || exit 0
+[ -z "${DPKG_ROOT:-}" ] || exit 0
+ctl=$(command -v launchctl || true)
+[ -z "$ctl" ] || "$ctl" unload "$job" || true
+exit 0

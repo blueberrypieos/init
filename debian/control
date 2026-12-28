@@ -22,3 +22,6 @@ Description: the init process (/sbin/launchd) and launchctl
  It runs launchd jobs: daemons from boot, and each user's agents while
  the user is logged in. launchctl lists, loads, unloads, starts and stops
  them.
+ .
+ pie-memguard ends the largest program before memory runs out, so that
+ the system stays usable.

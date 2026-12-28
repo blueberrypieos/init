@@ -1,3 +1,20 @@
+init (9) blueberry-pie-os; urgency=medium
+
+  * New pie-memguard, a launchd job. When memory runs out, or when programs
+    wait for memory for two seconds and compressing does not help, it ends
+    the largest program and names it in the system log.
+    Services of the system are left alone, and services marked in
+    /etc/pie/memguard.d and /usr/share/pie/memguard.d are taken last.
+    /etc/pie/memguard.off switches it off. See pie-memguard(8).
+  * On EC2 and in QEMU virtual machines, pie-memguard restarts the system
+    when memory stays gone for five minutes and the system has been up for an
+    hour. The word off in /etc/pie/memguard.restart prevents it.
+  * On machines with 3 GB of memory or less, pie-memguard sets the
+    compressor's four thresholds, so that the memory pressure level returns
+    to normal.
+
+ -- Maxwell <maxwell@blueberrypieos.com>  Mon, 28 Dec 2026 02:00:54 +0000
+
 init (8) blueberry-pie-os; urgency=medium
 
   * init runs launchd jobs. Daemons in /System/Library/LaunchDaemons and
