@@ -11,13 +11,16 @@
  *   jobs_reaped()     for an exited child; false if it was not a job
  *   jobs_logins_changed()  rereads utmpx, as when the console's login ends
  *   jobs_event()      for a kevent whose udata is set: all of jobs.c's are
- *   jobs_poll()       after every batch of events and reaps: does the work
- *                     whose time has come and whose timer could not be set,
- *                     then completes the logins that were waiting on it
+ *   jobs_timeout()    how many ms the event loop may wait: -1 for no limit
+ *   jobs_poll()       after every batch of events and reaps, and when that
+ *                     time is over: does the work whose time has come and
+ *                     whose timer could not be set, completes the logins that
+ *                     were waiting on it, and says who a shutdown waits for
  *   jobs_check_in()   a check-in of a job's MachServices name
  *   jobs_stop_all()   on a reboot or halt: SIGTERM to every job; returns
- *                     the number still running
- *   jobs_stopping()   true until they have exited or JOBS_STOP_WAIT passed
+ *                     the number to wait for
+ *   jobs_stopping()   true until each has exited or had its time
+ *                     (js_exit_wait()) since its first SIGTERM
  */
 #ifndef PIE_INIT_JOBS_H
 #define PIE_INIT_JOBS_H
@@ -34,6 +37,7 @@ void jobs_rc_done(void);
 bool jobs_reaped(pid_t pid, int status);
 void jobs_logins_changed(void);
 void jobs_event(const struct kevent *ev);
+int jobs_timeout(void);
 void jobs_poll(void);
 kern_return_t jobs_check_in(struct service *s, pid_t pid);
 int jobs_stop_all(void);

@@ -260,6 +260,14 @@ parse_keys(const struct pl_node *root, struct jobspec *js, char *err, size_t err
 				return -1;
 			}
 			js->throttle = (int)(c->integer < 1 ? 1 : c->integer > JS_THROTTLE_MAX ? JS_THROTTLE_MAX : c->integer);
+		} else if (strcmp(k, "ExitTimeOut") == 0) {
+			if (!want(c, PL_INTEGER, k, err, errlen)) {
+				return -1;
+			}
+			if (c->integer < 0) {
+				return bad(err, errlen, "ExitTimeOut is negative");
+			}
+			js->exit_timeout = (int)(c->integer == 0 || c->integer > JS_EXIT_MAX ? JS_EXIT_MAX : c->integer);
 		} else if (strcmp(k, "MachServices") == 0) {
 			r = mach_services(c, js, err, errlen);
 		} else {
@@ -384,6 +392,22 @@ js_stop_step(bool leader, bool group, bool deadline)
 		return JS_STOP_DONE;
 	}
 	return deadline ? JS_STOP_KILL : JS_STOP_WAIT;
+}
+
+int
+js_exit_wait(int exit_timeout, bool agent, bool shutdown)
+{
+	int max = agent && shutdown ? JS_EXIT_AGENT : JS_EXIT_MAX;
+	if (exit_timeout > 0) {
+		return exit_timeout < max ? exit_timeout : max;
+	}
+	return shutdown ? JS_EXIT_SHUTDOWN : JS_EXIT_DEFAULT;
+}
+
+bool
+js_exit_waiting(bool leader, bool group, bool key, int limit, int64_t elapsed)
+{
+	return (leader || (group && key)) && elapsed < (int64_t)limit * 1000;
 }
 
 static bool

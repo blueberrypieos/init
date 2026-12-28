@@ -40,7 +40,8 @@
  *     while they are logged in; a job's MachServices names are in the
  *     bootstrap table from boot, and launchctl talks to init over
  *     com.blueberrypieos.launchd.control; on a reboot or halt, the jobs get
- *     SIGTERM and up to 5 seconds before /etc/rc.shutdown;
+ *     SIGTERM and up to 5 seconds, or their ExitTimeOut, 60 seconds at
+ *     most and 20 for agents, before /etc/rc.shutdown;
  *   - reaps every orphaned process.
  *
  * xnu lets no process signal init, so reboot(8) and shutdown(8) ask it
@@ -120,23 +121,30 @@ enum { TIMER_CONSOLE = 1, TIMER_RC_SHUTDOWN };
 void
 say(const char *fmt, ...)
 {
+	static bool cut;                /* the last line was written only in part */
 	va_list ap;
-	char buf[256];
+	char buf[272] = "\ninit: ";
 	va_start(ap, fmt);
-	int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+	int n = vsnprintf(buf + 7, sizeof(buf) - 8, fmt, ap);
 	va_end(ap);
 	if (n > 0) {
-		write(STDERR_FILENO, "init: ", 6);
-		write(STDERR_FILENO, buf, (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1);
-		write(STDERR_FILENO, "\n", 1);
+		size_t len = strlen(buf), skip = cut ? 0 : 1;
+		buf[len++] = '\n';
+		ssize_t done = write(STDERR_FILENO, buf + skip, len - skip);
+		if (done > 0) {
+			cut = (size_t)done < len - skip;
+		}
 	}
 }
 
-/* Open the console as standard input, output and error. */
+/*
+ * Open the console as standard input, output and error. It never blocks: a
+ * console that takes no more output loses init's lines and stops nothing.
+ */
 static void
 open_console(void)
 {
-	int fd = open(CONSOLE, O_RDWR | O_NOCTTY);
+	int fd = open(CONSOLE, O_RDWR | O_NOCTTY | O_NONBLOCK);
 	if (fd < 0) {
 		return;
 	}
@@ -228,6 +236,9 @@ spawn_on_console(const char *dir, const char *path, char *const argv[], int ofla
 	}
 	setsid();
 	int fd = open(CONSOLE, O_RDWR | oflags);
+	if (fd < 0) {
+		fd = open("/dev/null", O_RDWR);
+	}
 	if (fd >= 0) {
 		dup2(fd, STDIN_FILENO);
 		dup2(fd, STDOUT_FILENO);
@@ -1010,6 +1021,7 @@ main(int argc, char *argv[])
 	for (;;) {
 		if (shutdown_how >= 0 && !stopping) {
 			stopping = true;
+			open_console();
 			jobs_wait = jobs_stop_all() > 0;
 			if (!jobs_wait) {
 				start_rc_shutdown();
@@ -1023,7 +1035,9 @@ main(int argc, char *argv[])
 			break;
 		}
 		struct kevent out[8];
-		int n = kevent(kq, NULL, 0, out, 8, NULL);
+		int ms = jobs_timeout();
+		struct timespec wait = { ms / 1000, (long)(ms % 1000) * 1000000 };
+		int n = kevent(kq, NULL, 0, out, 8, ms < 0 ? NULL : &wait);
 		for (int i = 0; i < n; i++) {
 			if (out[i].udata != NULL) {
 				jobs_event(&out[i]);

@@ -17,9 +17,10 @@
  * the daemons and its own agents, and loads job files as daemons. Other
  * users manage their own agents, and load job files as their agents while
  * they are logged in. load -w removes a job file's Disabled key before it
- * loads it; unload -w sets it. stop sends SIGTERM, then SIGKILL after 20
- * seconds to what is left of its process group, and the job stays
- * stopped until it is started, loaded again or sent a message. start waits
+ * loads it; unload -w sets it. stop and unload send SIGTERM, then SIGKILL to
+ * what is left of its process group after the job's ExitTimeOut, 20 seconds
+ * by default and 60 at most. A stopped job stays stopped until it is
+ * started, loaded again or sent a message. start waits
  * for the job's ThrottleInterval. The exit status is 0 if every request
  * succeeded.
  */
@@ -36,7 +37,7 @@
 
 #include "control.h"
 
-#define TIMEOUT_MS 90000
+#define TIMEOUT_MS 120000
 
 static mach_port_t service;
 

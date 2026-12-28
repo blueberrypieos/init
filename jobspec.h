@@ -7,10 +7,10 @@
  * Program, ProgramArguments, Disabled, RunAtLoad, KeepAlive (a boolean, or
  * a dict with SuccessfulExit), UserName, GroupName, WorkingDirectory,
  * EnvironmentVariables, StandardOutPath, StandardErrorPath,
- * ThrottleInterval and MachServices. A known key with the wrong type, a
- * missing Label or program, or a relative path rejects the job. Other keys
- * are listed in `ignored`, for one log line. It uses only standard C, so the
- * host tests build it too.
+ * ThrottleInterval, ExitTimeOut and MachServices. A known key with the
+ * wrong type, a missing Label or program, or a relative path rejects the
+ * job. Other keys are listed in `ignored`, for one log line. It uses only
+ * standard C, so the host tests build it too.
  *
  *   struct jobspec js;
  *   char err[128];
@@ -28,6 +28,15 @@
  * errno whether its process group is left, and js_stop_step() what to do
  * next: JS_STOP_DONE when the job's process and its group are gone,
  * JS_STOP_KILL once the SIGKILL deadline has passed, JS_STOP_WAIT before.
+ *
+ * ExitTimeOut is the time in seconds a job gets to end after SIGTERM. In
+ * `exit_timeout` it is 1 to JS_EXIT_MAX, or 0 for a job without the key; the
+ * key's 0, which means no limit elsewhere, is JS_EXIT_MAX. js_exit_wait()
+ * gives the job's seconds. Without the key they are JS_EXIT_DEFAULT, or
+ * JS_EXIT_SHUTDOWN at a reboot or halt, where a user's agent gets
+ * JS_EXIT_AGENT at most. js_exit_waiting() tells whether a reboot or halt
+ * still waits for a job with `limit` seconds, `elapsed` ms after its first
+ * SIGTERM: for its process, and with the key for the rest of its group too.
  */
 #ifndef PIE_INIT_JOBSPEC_H
 #define PIE_INIT_JOBSPEC_H
@@ -46,6 +55,10 @@
 #define JS_MAX_MACH         32
 #define JS_THROTTLE_DEFAULT 10
 #define JS_THROTTLE_MAX     86400
+#define JS_EXIT_DEFAULT     20
+#define JS_EXIT_SHUTDOWN    5
+#define JS_EXIT_AGENT       20
+#define JS_EXIT_MAX         60
 
 enum keepalive { KA_NEVER, KA_ALWAYS, KA_FAILURE, KA_SUCCESS };
 
@@ -67,6 +80,7 @@ struct jobspec {
 	char **env;
 	size_t nenv;
 	int throttle;
+	int exit_timeout;
 	char **mach;
 	size_t nmach;
 	char ignored[160];
@@ -81,5 +95,7 @@ bool js_valid_label(const char *label);
 size_t js_env_compose(char *const *defaults, size_t nd, char *const *spec, size_t ns, char **out, size_t max);
 bool js_group_alive(int rc, int err);
 int js_stop_step(bool leader, bool group, bool deadline);
+int js_exit_wait(int exit_timeout, bool agent, bool shutdown);
+bool js_exit_waiting(bool leader, bool group, bool key, int limit, int64_t elapsed);
 
 #endif

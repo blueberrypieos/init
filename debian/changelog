@@ -1,3 +1,24 @@
+init (10) blueberry-pie-os; urgency=medium
+
+  * Jobs take ExitTimeOut, the seconds a job gets to end after its first
+    SIGTERM, 60 at most. launchctl unload and stop and a user's logout then
+    send SIGKILL. 0 means 60. Without the key it is 20 seconds, as before.
+    A job file with a negative number or another type is refused. The key
+    was ignored before.
+  * When a KeepAlive job ends by itself and leaves processes behind, they
+    have the same time to end before it starts again.
+  * At a reboot or halt all jobs get SIGTERM at once. init waits for each as
+    long as its ExitTimeOut says, 20 seconds at most for a user's agent, and
+    5 seconds without the key. Then it no longer waits for the job. The job
+    is killed when init ends all processes, after /etc/rc.shutdown.
+  * After 5 seconds the console names the jobs that are waited for, and the
+    user of an agent.
+  * A console that takes no more output, as after ^S, no longer stops a
+    reboot or halt. What init writes to it then is lost.
+  * launchctl waits 120 seconds for an answer.
+
+ -- Maxwell <maxwell@blueberrypieos.com>  Mon, 28 Dec 2026 02:00:55 +0000
+
 init (9) blueberry-pie-os; urgency=medium
 
   * New pie-memguard, a launchd job. When memory runs out, or when programs

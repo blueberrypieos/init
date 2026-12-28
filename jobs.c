@@ -45,16 +45,18 @@
  *     than ThrottleInterval seconds after its last start; a timer waits,
  *     never init.
  *   - Stopping a job sends SIGTERM to its process group, then SIGKILL after
- *     STOP_KILL seconds while any process of the group is left, even after
- *     the job's own process has exited. When the job's own process exits
- *     and leaves processes in its group, they get the same; KeepAlive
+ *     its ExitTimeOut, JS_EXIT_DEFAULT seconds by default and JS_EXIT_MAX at
+ *     most, counted from the first SIGTERM, while any process of the group
+ *     is left, even after the job's own process has exited. When the job's
+ *     own process exits and leaves processes in its group, they get the
+ *     same; KeepAlive
  *     restarts the job only once the group is gone. init keeps the group
  *     until it is gone, sending SIGKILL every second, then every KILL_SLOW
  *     seconds after KILL_POLLS tries.
  *   - When a timer cannot be set, its work waits for the shared one-shot
  *     TIMER_TICK, which is set once and not moved while it is pending, and
  *     for jobs_poll(), which init calls after every batch of events and
- *     reaps.
+ *     reaps, and when the time that jobs_timeout() gives is over.
  *   - Each MachServices name is in the bootstrap table from load: init
  *     holds its receive right and starts the job on the first message. The
  *     job's own process checks the name in and gets the receive right; init
@@ -65,8 +67,16 @@
  *   - init reads utmpx itself, from one descriptor to its end (logins.h).
  *     Logins change only after a complete, well-formed read; otherwise init
  *     keeps what it had and reads again UTMPX_RETRY seconds later.
- *   - On a reboot or halt, every job gets SIGTERM and init waits up to
- *     JOBS_STOP_WAIT seconds before /etc/rc.shutdown.
+ *   - On a reboot or halt, every job gets SIGTERM at once. init waits for
+ *     each up to its ExitTimeOut, JS_EXIT_AGENT seconds at most for an agent,
+ *     or JS_EXIT_SHUTDOWN seconds without one, before /etc/rc.shutdown. The
+ *     time counts from the job's first SIGTERM, also if it was being stopped
+ *     already. After JS_EXIT_SHUTDOWN seconds the console says who is waited
+ *     for. At its limit a job is no longer waited for, and it runs on until
+ *     init ends every process after /etc/rc.shutdown. Only a job that was
+ *     being stopped before gets its SIGKILL in this time. The wait needs no
+ *     timer: the event loop returns each second and at each limit, and reads
+ *     the uptime clock.
  */
 #include <bsm/libbsm.h>
 #include <dirent.h>
@@ -120,9 +130,8 @@
 #define HELPER_BUF      (HELPER_DATA + 512 * 1024)
 #define HELPER_READ     (64 * 1024)
 #define HELPER_WAIT     15
-#define STOP_KILL       20
 #define KILL_POLLS      30
-#define JOBS_STOP_WAIT  5
+#define JOB_NAME_SIZE   (JS_LABEL_MAX + 32 + 21)
 #define UTMPX_RETRY     5
 #define LOGIN_RETRY     5
 #define LOGIN_TRIES     5
@@ -132,7 +141,6 @@
 #define DRAIN_MAX       16
 #define OUTLIVED        "its processes outlived SIGKILL; it unloads once they are gone"
 
-#define TIMER_JOBS_STOP   0xfff0
 #define TIMER_UTMPX       0xfff1
 #define TIMER_TICK        0xfff2
 #define TIMER_JOB_BASE    0x10000
@@ -186,6 +194,8 @@ struct job {
 	bool kill_lost;
 	int64_t kill_at;
 	int kill_polls;
+	bool termed;
+	int64_t term_at;
 	bool unload;
 	bool start_pending;
 	bool start_lost;
@@ -228,6 +238,8 @@ static mach_port_t job_notify = MACH_PORT_NULL;
 static mach_port_t control_port = MACH_PORT_NULL;
 static bool rc_ran;
 static bool stop_wait;
+static int64_t stop_began;
+static int64_t stop_told;
 static int utmpx_fd = -1;
 static bool utmpx_dir;
 static bool utmpx_failed;
@@ -244,6 +256,12 @@ now(void)
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (int64_t)ts.tv_sec;
+}
+
+static int64_t
+uptime(void)
+{
+	return (int64_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000);
 }
 
 static bool
@@ -736,6 +754,7 @@ start_job(struct job *j)
 	j->started = now();
 	j->ran = true;
 	j->stop = false;
+	j->termed = false;
 	pid_t pid = spawn_job(j);
 	if (pid <= 0) {
 		job_exited(j, 127 << 8);
@@ -789,10 +808,20 @@ signal_job(const struct job *j, int sig)
 }
 
 static void
+term_job(struct job *j)
+{
+	if (!j->termed) {
+		j->termed = true;
+		j->term_at = uptime();
+	}
+	signal_job(j, SIGTERM);
+}
+
+static void
 arm_kill(struct job *j, int64_t secs)
 {
 	j->kill_armed = true;
-	j->kill_at = now() + secs;
+	j->kill_at = uptime() + secs * 1000;
 	j->kill_lost = !set_timer(job_timer(j, JOB_TIMER_KILL), secs);
 	if (j->kill_lost) {
 		need_tick();
@@ -800,7 +829,7 @@ arm_kill(struct job *j, int64_t secs)
 }
 
 static void
-stop_job(struct job *j, int64_t kill_after)
+stop_job(struct job *j)
 {
 	j->stop = true;
 	if (j->start_pending) {
@@ -810,9 +839,9 @@ stop_job(struct job *j, int64_t kill_after)
 	}
 	j->want_start = false;
 	if (j->pid > 0 || group_alive(j->pgid)) {
-		signal_job(j, SIGTERM);
-		if (kill_after > 0 && !j->kill_armed) {
-			arm_kill(j, kill_after);
+		term_job(j);
+		if (shutdown_how < 0 && !j->kill_armed) {
+			arm_kill(j, js_exit_wait(j->spec.exit_timeout, j->agent, false));
 			j->kill_polls = 0;
 		}
 	}
@@ -828,6 +857,7 @@ job_done(struct job *j)
 	j->kill_lost = false;
 	j->kill_polls = 0;
 	j->restart_after = false;
+	j->termed = false;
 	cancel_timer(job_timer(j, JOB_TIMER_KILL));
 	j->stop = false;
 	if (j->unload) {
@@ -845,8 +875,8 @@ unload_job(struct job *j)
 {
 	j->unload = true;
 	if (j->pid > 0 || j->kill_armed) {
-		stop_job(j, STOP_KILL);
-	} else {
+		stop_job(j);
+	} else if (!group_alive(j->pgid)) {
 		remove_job(j);
 	}
 }
@@ -864,9 +894,9 @@ job_exited(struct job *j, int status)
 	}
 	j->restart_after = !j->stop && js_restart(j->spec.keepalive, status);
 	if (js_stop_step(false, group_alive(j->pgid), false) == JS_STOP_WAIT) {
-		if (!j->kill_armed) {
-			signal_job(j, SIGTERM);
-			arm_kill(j, STOP_KILL);
+		if (!j->kill_armed && shutdown_how < 0) {
+			term_job(j);
+			arm_kill(j, js_exit_wait(j->spec.exit_timeout, j->agent, false));
 			j->kill_polls = 0;
 		}
 		arm_ports(j);
@@ -875,15 +905,37 @@ job_exited(struct job *j, int status)
 	job_done(j);
 }
 
+static const char *
+job_name(const struct job *j, char *buf, size_t size)
+{
+	const char *user = NULL;
+	if (!j->agent) {
+		return j->spec.label;
+	}
+	for (size_t i = 0; i < LOGINS_MAX && user == NULL; i++) {
+		if (logins[i].used && logins[i].known && logins[i].uid == j->owner) {
+			user = logins[i].name;
+		}
+	}
+	if (user != NULL) {
+		snprintf(buf, size, "%s (user %.32s, %u)", j->spec.label, user, (unsigned)j->owner);
+	} else {
+		snprintf(buf, size, "%s (user %u)", j->spec.label, (unsigned)j->owner);
+	}
+	return buf;
+}
+
 static void
 kill_due(struct job *j)
 {
+	char name[JOB_NAME_SIZE];
 	if (js_stop_step(j->pid > 0, group_alive(j->pgid), true) == JS_STOP_DONE) {
 		job_done(j);
 		return;
 	}
 	if (j->kill_polls == 0) {
-		say("%s still running after %d s; killing it", j->spec.label, STOP_KILL);
+		say("%s still running after %d s; killing it", job_name(j, name, sizeof(name)),
+		    js_exit_wait(j->spec.exit_timeout, j->agent, false));
 	}
 	signal_job(j, SIGKILL);
 	if (++j->kill_polls == KILL_POLLS) {
@@ -1891,7 +1943,7 @@ control_handle(pie_lc_request_buffer_t *in)
 			rep.ret = ESRCH;
 			snprintf(rep.msg, sizeof(rep.msg), "no job %.100s", req->arg);
 		} else if (id == PIE_LC_STOP) {
-			stop_job(j, STOP_KILL);
+			stop_job(j);
 		} else if (shutdown_how >= 0) {
 			rep.ret = ESHUTDOWN;
 		} else if (j->pid == 0) {
@@ -1978,7 +2030,7 @@ tick(void)
 				more = true;
 			}
 		} else if (j->kill_armed && j->kill_lost) {
-			if (t >= j->kill_at) {
+			if (uptime() >= j->kill_at) {
 				j->kill_lost = false;
 				kill_due(j);
 			} else {
@@ -2002,16 +2054,88 @@ tick(void)
 	}
 }
 
+static int
+stop_limit(const struct job *j)
+{
+	return js_exit_wait(j->spec.exit_timeout, j->agent, true);
+}
+
+static bool
+stop_waiting(const struct job *j, int64_t at)
+{
+	bool key = j->spec.exit_timeout > 0;
+	return js_exit_waiting(j->pid > 0, key && group_alive(j->pgid), key, stop_limit(j),
+	    j->termed ? at - j->term_at : 0);
+}
+
+struct names {
+	char text[JOB_NAME_SIZE + 20];
+	int more;
+};
+
+static void
+add_name(struct names *n, const struct job *j, int64_t at)
+{
+	char buf[JOB_NAME_SIZE], after[16] = "";
+	const char *name = job_name(j, buf, sizeof(buf));
+	size_t used = strlen(n->text);
+	if (at > 0) {
+		snprintf(after, sizeof(after), " after %d s", (int)((at - j->term_at) / 1000 % 100000));
+	}
+	if (used + strlen(name) + strlen(after) + 3 <= sizeof(n->text)) {
+		snprintf(n->text + used, sizeof(n->text) - used, "%s%s%s", used != 0 ? ", " : "", name, after);
+	} else {
+		n->more++;
+	}
+}
+
+static void
+say_names(const struct names *n, int64_t wait)
+{
+	char more[32] = "";
+	if (n->text[0] == '\0') {
+		return;
+	}
+	if (n->more > 0) {
+		snprintf(more, sizeof(more), " and %d more", n->more);
+	}
+	if (wait > 0) {
+		say("waiting %lld s at most for %s%s", (long long)wait, n->text, more);
+	} else {
+		say("still running: %s%s", n->text, more);
+	}
+}
+
+static void
+stop_report(bool last)
+{
+	struct names over = { "", 0 }, left = { "", 0 };
+	int64_t at = uptime(), before = stop_told, most = 0;
+	if (!stop_wait || (!last && at - before < 1000)) {
+		return;
+	}
+	stop_told = at;
+	for (const struct job *j = jobs; j != NULL; j = j->next) {
+		if (!stop_waiting(j, before)) {
+			continue;
+		}
+		if (!stop_waiting(j, at)) {
+			add_name(&over, j, at);
+			continue;
+		}
+		int64_t rest = stop_limit(j) * 1000 - (at - j->term_at);
+		most = rest > most ? rest : most;
+		add_name(&left, j, 0);
+	}
+	say_names(&over, 0);
+	if (before - stop_began < JS_EXIT_SHUTDOWN * 1000 && at - stop_began >= JS_EXIT_SHUTDOWN * 1000) {
+		say_names(&left, (most + 999) / 1000);
+	}
+}
+
 static void
 timer_fired(uintptr_t ident)
 {
-	if (ident == TIMER_JOBS_STOP) {
-		if (stop_wait) {
-			say("jobs still running after %d seconds", JOBS_STOP_WAIT);
-		}
-		stop_wait = false;
-		return;
-	}
 	if (ident == TIMER_UTMPX) {
 		if (utmpx_fd < 0) {
 			utmpx_watch();
@@ -2105,11 +2229,34 @@ jobs_reaped(pid_t pid, int status)
 	return false;
 }
 
+int
+jobs_timeout(void)
+{
+	int64_t at = uptime(), next = stop_wait ? stop_told + 1000 : INT64_MAX;
+	bool lost = false;
+	for (const struct job *j = jobs; j != NULL; j = j->next) {
+		int64_t end = stop_wait && stop_waiting(j, at) ? j->term_at + stop_limit(j) * 1000 : INT64_MAX;
+		if (j->kill_armed && j->kill_lost && j->kill_at < end) {
+			end = j->kill_at;
+		}
+		next = end < next ? end : next;
+		lost = lost || (j->start_pending && j->start_lost);
+	}
+	for (size_t i = 0; i < LOGINS_MAX && !lost; i++) {
+		lost = logins[i].used && logins[i].active && logins[i].pending;
+	}
+	if (lost && !tick_armed && at + 1000 < next) {
+		next = at + 1000;
+	}
+	return next == INT64_MAX ? -1 : next <= at ? 1 : next - at < 3600000 ? (int)(next - at) : 3600000;
+}
+
 void
 jobs_poll(void)
 {
 	tick();
 	settle_sessions();
+	stop_report(false);
 }
 
 void
@@ -2156,6 +2303,8 @@ jobs_rc_done(void)
 int
 jobs_stop_all(void)
 {
+	struct names over = { "", 0 };
+	int64_t at = uptime();
 	int n = 0;
 	for (struct helper *h = helpers, *next; h != NULL; h = next) {
 		next = h->next;
@@ -2168,14 +2317,16 @@ jobs_stop_all(void)
 			send_reply(j->unload_reply, j->unload_reply_id, ESHUTDOWN, "the system is shutting down");
 			j->unload_reply = MACH_PORT_NULL;
 		}
-		stop_job(j, 0);
-		if (j->pid > 0) {
+		stop_job(j);
+		if (stop_waiting(j, at)) {
 			n++;
+		} else if ((j->pid > 0 || group_alive(j->pgid)) && at - j->term_at >= stop_limit(j) * 1000) {
+			add_name(&over, j, at);
 		}
 	}
-	if (n > 0 && set_timer(TIMER_JOBS_STOP, JOBS_STOP_WAIT)) {
-		stop_wait = true;
-	}
+	say_names(&over, 0);
+	stop_began = stop_told = at;
+	stop_wait = n > 0;
 	return n;
 }
 
@@ -2186,10 +2337,11 @@ jobs_stopping(void)
 		return false;
 	}
 	for (const struct job *j = jobs; j != NULL; j = j->next) {
-		if (j->pid > 0) {
+		if (stop_waiting(j, uptime())) {
 			return true;
 		}
 	}
+	stop_report(true);
 	stop_wait = false;
 	return false;
 }
